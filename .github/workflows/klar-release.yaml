@@ -1,0 +1,88 @@
+# Klar fork release pipeline.
+#
+# Why this fork exists: to insulate our CI from a supply chain compromise of
+# aquasecurity/trivy (tags, release binaries, actions). We never re-host upstream
+# binaries; every release here is built from source in this repo.
+#
+# Releasing a new upstream version:
+#   1. git fetch upstream tag vX.Y.Z and review the diff from our last release
+#   2. git switch -c klar/vX.Y.Z vX.Y.Z
+#   3. git checkout main -- .github/workflows/klar-release.yaml   (and delete upstream workflows)
+#   4. commit, then: git tag vX.Y.Z-klar.1 && git push origin klar/vX.Y.Z vX.Y.Z-klar.1
+#   5. bump TRIVY_DEFAULT_VERSION in placeholder-tech/github-workflows trivy.yaml
+#
+# Only tags matching v*-klar.* release. Keep third-party actions pinned to commit SHAs.
+name: Klar release
+
+on:
+  push:
+    tags:
+      - "v*-klar.*"
+
+permissions:
+  contents: read
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write # create the GitHub release
+    env:
+      CGO_ENABLED: "0"
+      GOFLAGS: -mod=readonly
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up Go
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          cache: false
+
+      - name: Verify module checksums
+        run: go mod download && go mod verify
+
+      - name: Build archives
+        env:
+          TAG: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          version="${TAG#v}"
+          mkdir -p dist
+          for target in linux/amd64 linux/arm64 darwin/amd64 darwin/arm64; do
+            os="${target%/*}"; arch="${target#*/}"
+            case "$os" in linux) os_name=Linux ;; darwin) os_name=macOS ;; esac
+            case "$arch" in amd64) arch_name=64bit ;; arm64) arch_name=ARM64 ;; esac
+            name="trivy_${version}_${os_name}-${arch_name}"
+            work="$(mktemp -d)"
+            GOOS="$os" GOARCH="$arch" go build -trimpath \
+              -ldflags "-s -w -X github.com/aquasecurity/trivy/pkg/version/app.ver=${version}" \
+              -o "$work/trivy" ./cmd/trivy/
+            cp README.md LICENSE "$work/"
+            mkdir -p "$work/contrib" && cp contrib/*.tpl "$work/contrib/"
+            tar -C "$work" -czf "dist/${name}.tar.gz" trivy README.md LICENSE contrib
+          done
+          (cd dist && sha256sum ./*.tar.gz | sed 's# \./# #' > "trivy_${version}_checksums.txt")
+          cat "dist/trivy_${version}_checksums.txt"
+
+      - name: Smoke test linux/amd64 binary
+        env:
+          TAG: ${{ github.ref_name }}
+        run: |
+          version="${TAG#v}"
+          tar -xzf "dist/trivy_${version}_Linux-64bit.tar.gz" -O trivy > /tmp/trivy && chmod +x /tmp/trivy
+          /tmp/trivy --version | tee /dev/stderr | grep -q "Version: ${version}"
+
+      - name: Create release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          gh release create "$TAG" dist/* \
+            --repo "$GITHUB_REPOSITORY" \
+            --title "$TAG" \
+            --notes "Built from source at ${GITHUB_SHA} by the Klar fork release pipeline. Not an upstream binary." \
+            --verify-tag
