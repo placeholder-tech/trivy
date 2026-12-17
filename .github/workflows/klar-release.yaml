@@ -9,7 +9,9 @@
 #   2. git switch -c klar/vX.Y.Z vX.Y.Z
 #   3. git checkout main -- .github/workflows/klar-release.yaml   (and delete upstream workflows)
 #   4. commit, then: git tag vX.Y.Z-klar.1 && git push origin klar/vX.Y.Z vX.Y.Z-klar.1
-#   5. bump TRIVY_DEFAULT_VERSION in placeholder-tech/github-workflows trivy.yaml
+#   5. in placeholder-tech/github-workflows trivy.yaml, bump TRIVY_VERSION and both
+#      TRIVY_SHA256_LINUX_* (from the release's checksums file, cross-checked against
+#      the "Build archives" step log of this run) in one PR
 #
 # Only tags matching v*-klar.* release. Keep third-party actions pinned to commit SHAs.
 name: Klar release
